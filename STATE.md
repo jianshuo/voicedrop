@@ -344,6 +344,10 @@ usage.js；ledger reason `book`＝「写书」）。伪造随机 token 的新账
 限制已全部移除——算力就是闸门。Caddy 对 `/api/book` 豁免 basic_auth，`/api/chat`
 网页聊天照旧密码门。测试：`agent/test/book-charge.test.js`（3 例）。
 
+### 占位书：下单即上书架（2026-12-02）
+
+收单（扣费成功）的当下，服务端在书架上放一本占位书——一本只有 `_src/book.json`（`pending:true`）的书，slug `order-<任务号>`。书单条目带 `pending:true`，App 书架标「等着写」、每 20 秒重拉；点开是服务端出的等待页。真书目录页一发布，占位书的 book.json 改成 `{moved}`：从书单消失，原地址 302 到真书。订单没写成改成 `{cancelled}`。逻辑在 jianshuo.dev 的 `claude-agent/src/pending-book.ts` 与书架路由；App 这边只认 `ShelfBook.pending` 这一个字段。
+
 ### 书的「下载到本地」（2026-11-27）
 
 **一套内容、一套路径、一套机制**——不存在「离线版」书页。阅读器 ⋯ 菜单「下载到本地」：

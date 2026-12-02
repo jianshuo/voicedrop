@@ -33,6 +33,9 @@ struct ShelfBook: Decodable, Identifiable, Equatable, Hashable {
     /// 有动画版（book.json 的 video.url）：封面叠播放水印、「视频」筛选据此过滤。
     /// var + 默认 nil：老缓存/别处手拼的 ShelfBook 不用跟着改。
     var video: Bool? = nil
+    /// 占位书（2026-12-02）：有人刚下了订单、还没开写。服务端收单即上架（一本只有 book.json 的书），
+    /// 书架标「等着写」；真书目录页一发布它就从书单里消失，原地址 302 到真书。
+    var pending: Bool? = nil
     var id: String { slug }
 
     /// ?v=coverAt 与网页书架同款破缓存：修书换封面 → 时间戳变 → URL 变，
@@ -220,7 +223,16 @@ struct BooksShelfView: View {
         }
         .task { await store.load() }
         .onAppear { Analytics.screen("书架") }
-        .sheet(isPresented: $showBookWriting) { BookWritingSheet() }
+        // 写书 sheet 关掉就重拉书单：下单成功的话，服务端已经把「等着写」的占位书放上书架了。
+        .sheet(isPresented: $showBookWriting, onDismiss: { Task { await store.load() } }) { BookWritingSheet() }
+        // 书架上有占位书时每 20 秒重拉一次：真书一上架，占位书就换成真书（目录、章节数跟着出来）。
+        .task(id: store.books.contains { $0.pending == true }) {
+            while !Task.isCancelled, store.books.contains(where: { $0.pending == true }) {
+                try? await Task.sleep(for: .seconds(20))
+                if Task.isCancelled { break }
+                await store.load()
+            }
+        }
         .navigationDestination(item: $openBook) { book in
             BookReaderView(book: book, onHiddenChanged: { Task { await store.load() } })
         }
@@ -436,7 +448,8 @@ struct BooksShelfView: View {
     /// 「12 章 · 科学」：章数 + 类目（网页书架是章数 + 小胶囊标签，这里一行文字够了）。
     private func metaLine(_ book: ShelfBook) -> String {
         var parts: [String] = []
-        if book.chapters > 0 { parts.append(String(localized: "\(book.chapters) 章")) }
+        if book.pending == true { parts.append(String(localized: "等着写")) }
+        else if book.chapters > 0 { parts.append(String(localized: "\(book.chapters) 章")) }
         else if !book.sub.isEmpty { parts.append(book.sub) }
         if let c = book.category, !c.isEmpty { parts.append(c) }
         return parts.isEmpty ? " " : parts.joined(separator: " · ")
@@ -455,6 +468,17 @@ struct BooksShelfView: View {
         .overlay(alignment: .leading) { spine }
         .overlay(alignment: .trailing) { pageEdge }
         .overlay { if book.video == true { playMark } }
+        .overlay(alignment: .topLeading) {
+            // 占位书：刚下单、还没开写。
+            if book.pending == true {
+                Text("等着写")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 7).padding(.vertical, 3)
+                    .background(Color(hex: "C9862B").opacity(0.92), in: Capsule())
+                    .padding(.top, 6).padding(.leading, 18)   // 让开书脊
+            }
+        }
         .overlay(alignment: .topTrailing) {
             if book.hidden == true {
                 Text("隐藏")
