@@ -1,6 +1,6 @@
 What's new:
-• Bookshelf: browse by category (Business / Investing / AI / Science / Humanities / Mind & Body / Life / Stories), search titles, authors and chapters, and a "Mine" filter for the books you wrote
-• Record key: tap or hold — either starts recording right away
-• Book writing: you'll be asked for an author name once if none is set; a higher subscription tier; the shelf no longer stutters
-• Hide your own book from the shelf via the book page menu, and unhide to put it back
+• Download books for offline use: the full text, the audiobook and the animated version are saved to your phone, so you can read and listen without a connection. Interrupted downloads resume automatically
+• Adjustable reading size in five steps, for books and community posts (⋯ → Text Size)
+• Bookshelf: books with an animated version show a play mark, plus a new "Videos" filter. A newly ordered book appears on the shelf right away, marked "Queued"
+• Book writing: set an author name, or keep the book off the shelf at first. Book links now open in the in-app reader
 • Various polish and bug fixes

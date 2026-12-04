@@ -4360,6 +4360,26 @@
           }
         }
       }
+    },
+    "字号": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Text Size"
+          }
+        }
+      }
+    },
+    "阅读字号": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reading Text Size"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
