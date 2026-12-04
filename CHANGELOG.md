@@ -2,6 +2,13 @@
 
 从 STATE.md 拆出的逐日改动流水（2026-07-26 拆分；此前流水混在 STATE.md 前 960 行，把架构章节挤到了第 969 行之后）。稳定的架构 / 契约 / R2 layout 见 [STATE.md](STATE.md)。新流水往本文件顶部（本段之下）插。
 
+## 「提交 TestFlight」= 内部 + 外部都发（2026-12-04）
+
+- 用户定的规矩：**以后说提交 TestFlight，就是内部和外部（Public Beta）都提交**。
+- 起因：`beta` lane 一直是 `distribute_external:false`，包只进内部测试；build 370–375 的外部状态全是 READY_FOR_BETA_SUBMISSION，Public Beta 组（https://testflight.apple.com/join/PbzFFRS2）里一个包都没有。
+- `fastlane/Fastfile` 的 `beta` lane：`distribute_external:true` + `groups:["Public Beta"]` + `notify_external_testers:true`；「测试内容」改用双语 release notes（原来是提交记录）。所以每次 push main → 新包自动进 Public Beta。**发新版本号前记得先更新 release_notes.txt**，否则外部测试者看到的是上个版本的说明。
+- build 376 是用 App Store Connect API 手动补发的（加组 + 设测试内容 + 提交 Beta 审核，当场 BETA_APPROVED）。
+
 ## 1.15 提审 App Store（2026-12-04）
 
 - `project.yml` 的 `MARKETING_VERSION` 1.14 → 1.15（追上版本列车；不追的话 `release` lane 会拿 1.14 去提审，而 1.14 是在售版本）；双语 release notes 换成 1.15 的（下载到本地、阅读字号、视频筛选、等着写、写书的作者名与隐藏、书链接进内置阅读器）。
