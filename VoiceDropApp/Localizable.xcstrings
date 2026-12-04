@@ -4231,16 +4231,6 @@
         }
       }
     },
-    "已下载到本地，有 %lld 章的音频没下到，可稍后重新下载": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Downloaded, but audio for %lld chapters is missing. Try downloading again later."
-          }
-        }
-      }
-    },
     "已删除本地下载": {
       "localizations": {
         "en": {
@@ -4377,6 +4367,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Reading Text Size"
+          }
+        }
+      }
+    },
+    "正文已下载到本地，断网也能看；有声书联网时可以听": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Text downloaded for offline reading. The audiobook plays when you're online."
+          }
+        }
+      }
+    },
+    "正文已下载到本地；有声书存了 %lld/%lld 章，其余联网时可以听": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Text downloaded. Audiobook saved for %1$lld of %2$lld chapters; the rest play when you're online."
           }
         }
       }

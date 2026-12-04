@@ -19,6 +19,12 @@ import WebKit
 //   audio/01.mp3 …      —— 每章有声书（线上地址是 /books/audiobook/<slug>/01，不在书的文件夹里）
 //   manifest.json       —— 下载记录（有它才算下载完成）
 //
+// 有声书只下「已有成品」的（2026-12-04，用户定）：下载只取正文（和书的文件夹里现成的文件），
+// 音频只下服务端已经合成好的章节——**绝不为了下载去触发合成**。此前没人听过的章节下载时要
+// 现场合成（一章 70–90 秒、全局只敢开 3 路），一本 12 章的书光等合成就要五六分钟。
+// 本地没有音频的章节，联网时照样能听：本地协议对缺的音频做联网回退（见 BookOfflineSchemeHandler），
+// 听完的章节顺手存到本地；以后别人把哪一章听出了成品，启动时也会自动补下。
+//
 // 断点续传（2026-11-27）：下载先落在 <slug>.downloading/，里面的 job.json 记着「这本没下完」。
 // App 被切到后台杀掉后，下次启动 / 回到前台自动接着下：已经完整的文件跳过；大文件按块下、每块
 // 落盘到 <文件>.part，断在哪块就从哪块用 Range 续，不从头来。全部就绪才整体换成 <slug>/。
@@ -119,6 +125,28 @@ enum BookOfflineLayout {
         return false
     }
 
+    enum AudioPlan: Equatable, Sendable {
+        case keep            // 本地这份就是服务端的成品，不动
+        case download(Int)   // 服务端有成品（给出大小），取回来
+        case skip            // 服务端没有成品：不下，也不去触发合成；本地有残留就删掉
+        case later           // 问不到服务端（没网）：先不动，回头再说
+    }
+
+    /// 一章有声书下不下：只看服务端有没有成品。
+    static func audioPlan(localSize: Int, remote: RemoteAudio) -> AudioPlan {
+        switch remote {
+        case .cached(let n) where n > 0: return n == localSize ? .keep : .download(n)
+        case .cached, .notCached: return .skip
+        case .unreachable: return .later
+        }
+    }
+
+    /// 本地协议里的有声书地址（/books/audiobook/<slug>/<章>）——本地没有时可以联网回退的只有它。
+    static func isAudioPath(_ path: String) -> Bool {
+        let comps = path.split(separator: "/", omittingEmptySubsequences: true)
+        return comps.count == 4 && comps[0] == "books" && comps[1] == "audiobook"
+    }
+
     /// `Range: bytes=a-b / a- / -n` → 要回的字节区间；其余（含越界、多段）返回 nil = 回整个文件。
     /// <audio> 拖进度条、边读边播全靠 206。
     static func byteRange(_ header: String?, size: Int) -> Range<Int>? {
@@ -171,8 +199,8 @@ struct BookOfflineManifest: Codable, Equatable, Sendable {
     let downloadedAt: Date
     let bytes: Int
     let files: Int          // 镜像下来的文件数（网页、图片、动画版的文件）
-    let audio: Int          // 下到的 mp3 数
-    let audioMissing: Int   // 没下到的 mp3 数（合成失败 / 超时）；联网时这些章仍可在线听
+    let audio: Int          // 下到本地的有声书章数（服务端已有成品的）
+    let audioMissing: Int   // 没下的章数——服务端还没有成品（没人听过）；联网时仍可在线听，有了成品会自动补下
     /// 每章音频都和服务端成品核对过大小。旧版本（build 370/371）下的书没有这个字段——那时
     /// 收到什么存什么，可能存了只有几秒的残缺音频；启动时会自动核对并补下。
     var audioChecked: Bool? = nil
@@ -234,6 +262,34 @@ final class BookOfflineStore {
             await download(slug: job.slug, title: job.title)
         }
         await repairUncheckedAudio()
+        await topUpAudio()
+    }
+
+    /// 有章节当时没有成品的书：隔半天问一次服务端，新合成好的章节（别人听出来的）补下到本地。
+    /// 只是几个 HEAD 请求，悄悄做，不显示进度；没网就算了，下次再问。
+    private var toppingUp = Set<String>()
+    private func topUpAudio() async {
+        let now = Date().timeIntervalSince1970
+        for m in manifests.values where m.audioMissing > 0 && m.audioChecked == true
+            && progress[m.slug] == nil && !toppingUp.contains(m.slug) {
+            let key = "bookOffline.topUpAt.\(m.slug)"
+            guard now - UserDefaults.standard.double(forKey: key) > 12 * 3600 else { continue }
+            toppingUp.insert(m.slug)
+            if let fixed = try? await BookOfflineDownloader.repairAudio(manifest: m, base: API.publicWebBase, root: Self.root, progress: { _ in }) {
+                UserDefaults.standard.set(now, forKey: key)
+                if manifests[m.slug] != nil { manifests[m.slug] = fixed }
+            }
+            toppingUp.remove(m.slug)
+        }
+    }
+
+    /// 在线听完了一章（本地协议联网回退拿到的完整音频）→ 清单里的章数跟着改。
+    func noteAudioSaved(slug: String) {
+        guard let m = manifests[slug], m.audioMissing > 0 else { return }
+        let fixed = BookOfflineManifest(slug: m.slug, title: m.title, downloadedAt: m.downloadedAt, bytes: m.bytes,
+                                        files: m.files, audio: m.audio + 1, audioMissing: m.audioMissing - 1, audioChecked: m.audioChecked)
+        manifests[slug] = fixed
+        try? JSONEncoder().encode(fixed).write(to: Self.root.appending(path: slug).appending(path: "manifest.json"), options: .atomic)
     }
 
     /// 旧版本下载的书：音频没和服务端核对过，里面可能有只剩几秒的残缺章节。逐本核对，
@@ -304,10 +360,10 @@ enum BookOfflineError: LocalizedError {
     }
 }
 
-/// 全 App 同时在取的有声书路数——**所有书共用**。没播过的章节要服务端现场合成，语音合成有
-/// 并发上限（实测十路上下）；每本书各开 3 路、同时下几本就超了，超出的会被中途掐断。
+/// 全 App 同时在取的有声书路数——所有书共用。2026-12-04 起下载不再触发合成（只取成品），
+/// 这里只是别同时开太多连接；当初设它是因为现场合成有并发上限（实测十路上下）。
 actor BookAudioGate {
-    static let shared = BookAudioGate(limit: 3)
+    static let shared = BookAudioGate(limit: 6)
     private let limit: Int
     private var active = 0
     private var waiters: [CheckedContinuation<Void, Never>] = []
@@ -388,7 +444,7 @@ enum BookOfflineDownloader {
             while try await group.next() != nil { add() }
         }
 
-        // 3. 每章有声书。没播过的章节服务端会现场合成并缓存（别人以后听也直接有）。
+        // 3. 有声书：只下服务端已有成品的章节，没有的跳过（不触发合成）。
         var missing = 0
         var interrupted = false
         await withTaskGroup(of: MirrorResult.self) { group in
@@ -405,7 +461,7 @@ enum BookOfflineDownloader {
             while let r = await group.next() {
                 switch r {
                 case .ok: break
-                case .unavailable: missing += 1      // 这一章合成不出来：不拦整本书，联网时仍可在线听
+                case .unavailable: missing += 1      // 这一章还没有成品：不下，联网时仍可在线听
                 case .interrupted: interrupted = true
                 }
                 if !interrupted { add() }            // 网断了就别再开新的
@@ -451,10 +507,11 @@ enum BookOfflineDownloader {
         return n > 0 ? .cached(n) : .notCached
     }
 
-    /// 取一章有声书。完整与否只认一条：服务端有成品、且本地大小与它一致（见 audioIsComplete）。
-    ///   - 本地已有：大小对得上就跳过，对不上（旧版本存下的残缺文件）就删掉重下。
-    ///   - 下载：没播过的章节服务端现场合成，那条响应可能被并发上限中途掐断却照样「正常结束」；
-    ///     所以下完回头再问一次，对不上就丢掉重来（服务端自己也会重试约两分钟，这里再给三轮）。
+    /// 取一章有声书——**只取服务端已有的成品，绝不触发合成**（未缓存的地址一 GET 就会开始合成，
+    /// 所以先 HEAD，确认有成品才 GET）。
+    ///   - 有成品、本地大小一致 → 不动；不一致（旧版本存下的残缺文件 / 服务端重新合成过）→ 重下。
+    ///   - 没有成品 → 跳过，本地有残留就删掉。返回 .unavailable，记进 audioMissing。
+    ///   - 问不到服务端 → .interrupted（没下完，下次续）。
     /// 全程占一个全局名额（BookAudioGate）。
     private static func mirrorAudio(_ url: String, to dest: URL) async -> MirrorResult {
         guard let u = URL(string: url) else { return .unavailable }
@@ -467,37 +524,45 @@ enum BookOfflineDownloader {
     private static func mirrorAudioGated(_ u: URL, to dest: URL) async -> MirrorResult {
         let fm = FileManager.default
         try? fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let have = fileSize(dest)
-        if have > 0 {
-            let remote = await remoteAudio(u)
-            if BookOfflineLayout.audioIsComplete(localSize: have, remote: remote) { return .ok }
-            if remote == .unreachable { return .interrupted }      // 没网：核对不了，先不动它
-            try? fm.removeItem(at: dest)                           // 残缺的 / 服务端重新合成过的
+        let expect: Int
+        switch BookOfflineLayout.audioPlan(localSize: fileSize(dest), remote: await remoteAudio(u)) {
+        case .keep: return .ok
+        case .later: return .interrupted
+        case .skip: try? fm.removeItem(at: dest); return .unavailable
+        case .download(let n): expect = n
         }
+        try? fm.removeItem(at: dest)
         var sawResponse = false
         for attempt in 0..<3 {
             if Task.isCancelled { return .interrupted }
-            if attempt > 0 { try? await Task.sleep(for: .seconds(Double(attempt) * 10)) }
+            if attempt > 0 { try? await Task.sleep(for: .seconds(Double(attempt) * 3)) }
             guard let (tmp, resp) = try? await session.download(from: u) else { continue }   // 没连上 / 中途断了
             sawResponse = true
-            guard resp.isOK else { try? fm.removeItem(at: tmp); if resp.httpStatusCode == 404 { return .unavailable }; continue }
-            let size = fileSize(tmp)
-            // 合成成功后服务端才写缓存，且写在响应结束之后——等一下再问，最多问三次。
-            var complete = false
-            for wait in [0.0, 2.0, 5.0] where size > 0 {
-                if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
-                let remote = await remoteAudio(u)
-                if BookOfflineLayout.audioIsComplete(localSize: size, remote: remote) { complete = true; break }
-                if case .cached = remote { break }                 // 有成品但大小不同 = 我们手里这份是残的，别等了
-            }
-            guard complete else { try? fm.removeItem(at: tmp); continue }
-            try? fm.removeItem(at: dest)
+            // 拿到的必须正好是 HEAD 说的那份成品，差一个字节都不要。
+            guard resp.isOK, fileSize(tmp) == expect else { try? fm.removeItem(at: tmp); continue }
             if (try? fm.moveItem(at: tmp, to: dest)) != nil { return .ok }
         }
         return sawResponse ? .unavailable : .interrupted
     }
 
-    /// 给已经下载好的书核对音频（旧版本下的书用）：坏的、缺的重下，好的不动，然后把清单标成已核对。
+    /// 在线听完一章后把它存进本地副本：数据是本地协议联网回退时一路转给播放器的那份。
+    /// 照旧只认一条——服务端有成品且大小一致才存（现场合成被掐断的残缺数据不会混进来）。
+    static func saveStreamedAudio(_ data: Data, from u: URL, to dest: URL) async -> Bool {
+        guard !data.isEmpty, FileManager.default.fileExists(atPath: dest.deletingLastPathComponent().deletingLastPathComponent().appending(path: "manifest.json").path) else { return false }
+        for wait in [1.0, 3.0, 6.0] {                      // 服务端在响应结束之后才写成品，等一下再问
+            try? await Task.sleep(for: .seconds(wait))
+            let remote = await remoteAudio(u)
+            if BookOfflineLayout.audioIsComplete(localSize: data.count, remote: remote) {
+                try? FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+                return (try? data.write(to: dest, options: .atomic)) != nil
+            }
+            if case .cached = remote { return false }      // 有成品但大小不同：手里这份是残的
+        }
+        return false
+    }
+
+    /// 给已经下载好的书核对 / 补齐音频：残缺的重下，新出了成品的补下，好的不动，然后把清单标成已核对。
+    /// 同样只取成品、不触发合成。旧版本下的书、以及有章节当时没成品的书都走它。
     /// 没网就抛错——清单保持未核对，下次再查。
     static func repairAudio(manifest old: BookOfflineManifest, base: String, root: URL,
                             progress: @escaping @Sendable (Double) -> Void) async throws -> BookOfflineManifest {
@@ -637,6 +702,17 @@ enum BookOfflineDownloader {
 // MARK: - vdbook:// —— 让线上原样的页面从本地文件应答
 
 final class BookOfflineSchemeHandler: NSObject, WKURLSchemeHandler {
+    /// 联网回退中的请求（按 WKURLSchemeTask 的身份记）。WebKit 喊停之后再往那个任务里写会直接抛异常，
+    /// 所以每次写之前都要查它还在不在这张表里。
+    private var proxied: [ObjectIdentifier: Task<Void, Never>] = [:]
+    private static let net: URLSession = {
+        let c = URLSessionConfiguration.default
+        c.requestCachePolicy = .reloadIgnoringLocalCacheData
+        c.timeoutIntervalForRequest = 180       // 现场合成是边合成边流，一章一两分钟
+        c.timeoutIntervalForResource = 1200
+        return URLSession(configuration: c)
+    }()
+
     func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
         guard let url = task.request.url else { return }
         let headers = ["Access-Control-Allow-Origin": "*", "Cache-Control": "no-store"]
@@ -650,7 +726,10 @@ final class BookOfflineSchemeHandler: NSObject, WKURLSchemeHandler {
         guard case .file(let rel) = BookOfflineLayout.target(forPath: url.path) else { return respond(404) }
         let file = BookOfflineStore.root.appending(path: rel)
         guard let size = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? Int else {
-            // 本地没有（比如那一章的音频没下到）：如实回 404——播放器的 HEAD 探测据此判断「没有现成的」。
+            // 本地没有。有声书（下载时服务端还没有成品的章节）→ 联网回退：原样转给线上的同一个地址，
+            // 页面里的播放器就和在线阅读时完全一样（有成品直接播，没有就现场合成）；没网则失败。
+            // 其余文件如实回 404。
+            if BookOfflineLayout.isAudioPath(url.path) { return proxyAudio(task, url: url, saveTo: file) }
             return respond(404)
         }
         var meta = ["Content-Type": BookOfflineLayout.mimeType(forPath: rel), "Accept-Ranges": "bytes"]
@@ -672,5 +751,54 @@ final class BookOfflineSchemeHandler: NSObject, WKURLSchemeHandler {
         respond(200, meta, data)
     }
 
-    func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {}
+    func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {
+        proxied.removeValue(forKey: ObjectIdentifier(task as AnyObject))?.cancel()
+    }
+
+    /// 把一个有声书请求原样转到线上，边收边转给页面。整章（不带 Range 的 GET）收完后，
+    /// 核对是服务端的成品就存进本地副本——听过一次，下次离线也有。
+    private func proxyAudio(_ task: any WKURLSchemeTask, url: URL, saveTo dest: URL) {
+        let id = ObjectIdentifier(task as AnyObject)
+        guard let remote = URL(string: API.publicWebBase + url.path) else { return task.didFailWithError(URLError(.badURL)) }
+        var req = URLRequest(url: remote)
+        req.httpMethod = task.request.httpMethod ?? "GET"
+        let range = task.request.value(forHTTPHeaderField: "Range")
+        if let range { req.setValue(range, forHTTPHeaderField: "Range") }
+        let slug = url.path.split(separator: "/").dropFirst(2).first.map(String.init) ?? ""
+        proxied[id] = Task { @MainActor [weak self] in
+            guard let self else { return }
+            @MainActor func alive() -> Bool { self.proxied[id] != nil }
+            @MainActor func finish() { self.proxied[id] = nil }
+            do {
+                let (bytes, resp) = try await Self.net.bytes(for: req)
+                guard alive(), let http = resp as? HTTPURLResponse else { return finish() }
+                var h = ["Access-Control-Allow-Origin": "*", "Cache-Control": "no-store"]
+                for name in ["Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "X-Audiobook"] {
+                    if let v = http.value(forHTTPHeaderField: name) { h[name] = v }
+                }
+                guard let out = HTTPURLResponse(url: url, statusCode: http.statusCode, httpVersion: "HTTP/1.1", headerFields: h) else { return finish() }
+                task.didReceive(out)
+                var whole = Data(), chunk = Data()
+                chunk.reserveCapacity(65_536)
+                for try await byte in bytes {
+                    chunk.append(byte)
+                    if chunk.count >= 32_768 {
+                        guard alive() else { return }
+                        task.didReceive(chunk); whole.append(chunk); chunk.removeAll(keepingCapacity: true)
+                    }
+                }
+                guard alive() else { return }
+                if !chunk.isEmpty { task.didReceive(chunk); whole.append(chunk) }
+                task.didFinish()
+                finish()
+                if req.httpMethod == "GET", range == nil, http.statusCode == 200,
+                   await BookOfflineDownloader.saveStreamedAudio(whole, from: remote, to: dest) {
+                    BookOfflineStore.shared.noteAudioSaved(slug: slug)
+                }
+            } catch {
+                if alive() { task.didFailWithError(error) }
+                finish()
+            }
+        }
+    }
 }

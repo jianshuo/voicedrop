@@ -172,6 +172,29 @@ final class BookOfflineTests: XCTestCase {
         XCTAssertEqual(max, 3)   // 20 个任务抢 3 个名额：同时最多 3 个，且都能轮到
     }
 
+    func testAudioIsOnlyDownloadedWhenTheServerAlreadyHasIt() {
+        typealias L = BookOfflineLayout
+        // 服务端有成品：本地没有 / 大小不同 → 取回来；大小一致 → 不动
+        XCTAssertEqual(L.audioPlan(localSize: 0, remote: .cached(3_706_536)), .download(3_706_536))
+        XCTAssertEqual(L.audioPlan(localSize: 32_000, remote: .cached(3_706_536)), .download(3_706_536))
+        XCTAssertEqual(L.audioPlan(localSize: 3_706_536, remote: .cached(3_706_536)), .keep)
+        // 服务端没有成品（没人听过）：不下——下载绝不触发合成；本地有残留的由调用方删掉
+        XCTAssertEqual(L.audioPlan(localSize: 0, remote: .notCached), .skip)
+        XCTAssertEqual(L.audioPlan(localSize: 32_000, remote: .notCached), .skip)
+        XCTAssertEqual(L.audioPlan(localSize: 0, remote: .cached(0)), .skip)
+        // 没网：不动，回头再说
+        XCTAssertEqual(L.audioPlan(localSize: 3_706_536, remote: .unreachable), .later)
+    }
+
+    func testOnlyAudioPathsMayFallBackToTheNetwork() {
+        typealias L = BookOfflineLayout
+        XCTAssertTrue(L.isAudioPath("/books/audiobook/entropy/01"))
+        XCTAssertFalse(L.isAudioPath("/books/entropy/01.html"))          // 正文缺了就是缺了，不回退
+        XCTAssertFalse(L.isAudioPath("/books/entropy/video/narration.mp3"))
+        XCTAssertFalse(L.isAudioPath("/books/audiobook/entropy"))
+        XCTAssertFalse(L.isAudioPath("/books/audiobook/entropy/01/extra"))
+    }
+
     func testMimeTypes() {
         XCTAssertEqual(BookOfflineLayout.mimeType(forPath: "a/01.html"), "text/html; charset=utf-8")
         XCTAssertEqual(BookOfflineLayout.mimeType(forPath: "a/audio/01.mp3"), "audio/mpeg")

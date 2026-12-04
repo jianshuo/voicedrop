@@ -931,9 +931,12 @@ struct BookReaderView: View {
         switch await offline.download(slug: book.slug, title: title) {
         case .done(let m):
             let mb = String(format: "%.0f", Double(m.bytes) / 1_048_576)
+            let total = m.audio + m.audioMissing
             showToast(m.audioMissing == 0
                 ? String(localized: "已下载到本地（\(mb) MB），断网也能看和听")
-                : String(localized: "已下载到本地，有 \(m.audioMissing) 章的音频没下到，可稍后重新下载"))
+                : m.audio == 0
+                    ? String(localized: "正文已下载到本地，断网也能看；有声书联网时可以听")
+                    : String(localized: "正文已下载到本地；有声书存了 \(m.audio)/\(total) 章，其余联网时可以听"))
         case .failed(let why):
             showToast(why)
         case .busy:
