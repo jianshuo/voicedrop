@@ -989,6 +989,7 @@ private struct BookWebView: UIViewRepresentable {
         // （见 BookOffline.swift）。线上阅读不经过它，注册了也无妨。
         let config = WKWebViewConfiguration()
         config.setURLSchemeHandler(BookOfflineSchemeHandler(), forURLScheme: BookOfflineLayout.scheme)
+        config.userContentController.addScriptMessageHandler(BookVideoOrderBridge(), contentWorld: .page, name: BookVideoOrderBridge.name)
         let wv = WKWebView(frame: .zero, configuration: config)
         wv.navigationDelegate = context.coordinator
         Self.installZoomScript(wv, zoom: zoom)
@@ -1073,5 +1074,45 @@ private struct BookWebView: UIViewRepresentable {
                 return .cancel
             }
         }
+    }
+}
+
+// MARK: - 动画版下单桥
+
+/// 视频书（动画版）只有登录用户能下单（2026-12-05，用户定；此前页面脚本一打开就下单，爬虫也能触发）。
+/// 网页没有登录身份，所以还没做动画版的那张等待页把下单交给 App：
+/// `window.webkit.messageHandlers.vdVideoOrder.postMessage({slug})` → 这里带登录身份去下，
+/// 把服务端的回答原样交还页面。令牌不进页面；只认自家域名的页面（书里的外链页面叫不动它）。
+/// 没登录时服务端答 `login_required`，页面自己提示。
+final class BookVideoOrderBridge: NSObject, WKScriptMessageHandlerWithReply {
+    static let name = "vdVideoOrder"
+
+    /// 纯逻辑：这个请求该不该发、发到哪。页面域名必须是自家的，slug 必须像个 slug。
+    nonisolated static func orderURL(slug: Any?, pageHost: String) -> URL? {
+        guard [API.cnHost, API.cfHost].contains(pageHost.lowercased()),
+              let slug = slug as? String,
+              slug.range(of: "^[a-z0-9][a-z0-9-]{0,80}$", options: .regularExpression) != nil,
+              var c = URLComponents(url: API.videoBookAPIBase, resolvingAgainstBaseURL: false) else { return nil }
+        c.queryItems = [URLQueryItem(name: "slug", value: slug)]
+        return c.url
+    }
+
+    @MainActor
+    func userContentController(_ userContentController: WKUserContentController,
+                               didReceive message: WKScriptMessage) async -> (Any?, String?) {
+        let body = message.body as? [String: Any]
+        guard let url = Self.orderURL(slug: body?["slug"], pageHost: message.frameInfo.securityOrigin.host) else {
+            return (nil, "bad request")
+        }
+        var req = URLRequest(url: url)
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        req.timeoutInterval = 60
+        // 登录证明优先（没登录就是匿名密钥，服务端会答 login_required）
+        req.setValue("Bearer \(AuthStore.shared.accountableBearer)", forHTTPHeaderField: "Authorization")
+        guard let (data, _) = try? await URLSession.shared.data(for: req),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return (nil, "network")
+        }
+        return (obj, nil)
     }
 }

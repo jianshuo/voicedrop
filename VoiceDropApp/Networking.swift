@@ -84,6 +84,8 @@ enum API {
     /// 国内镜像，不参与线路切换——但常量必须收口在这（曾散在 BookWritingSheet /
     /// BookReviseSheet 三处硬编码），换域名/迁服务只改这一行。
     static let bookAPIBase = URL(string: "https://lab.jianshuo.dev/api/book")!
+    /// 视频书（动画版）下单：`?slug=`，必须带登录用户的 bearer（见 BookVideoOrderBridge）。
+    static let videoBookAPIBase = URL(string: "https://lab.jianshuo.dev/api/video-book")!
 }
 
 /// 线路选择（2026-08-25 起只按 App Store 商店区域，竞速探测已整体移除）：
