@@ -195,6 +195,57 @@ final class BookOfflineTests: XCTestCase {
         XCTAssertFalse(L.isAudioPath("/books/audiobook/entropy/01/extra"))
     }
 
+    func testOnlyConnectivityErrorsCountAsOffline() {
+        typealias L = BookOfflineLayout
+        XCTAssertTrue(L.isOffline(URLError(.notConnectedToInternet)))
+        XCTAssertTrue(L.isOffline(URLError(.networkConnectionLost)))
+        XCTAssertTrue(L.isOffline(URLError(.timedOut)))
+        XCTAssertFalse(L.isOffline(URLError(.badServerResponse)))      // 服务端的问题不是没网
+        XCTAssertFalse(L.isOffline(URLError(.cancelled)))
+        XCTAssertFalse(L.isOffline(CancellationError()))
+    }
+
+    func testSpeechTextComesFromTheChapterPage() {
+        let html = """
+        <html><head><title>熵 · 第一章</title><style>p{color:red}</style></head><body>
+        <nav><p>上一章</p></nav>
+        <h1>第一章 · 热量为什么只往一边流</h1>
+        <article><h2>一杯咖啡</h2><p>咖啡会<b>变凉</b>，&nbsp;但不会自己变热。</p>
+        <div class="plain">说白了，就是回不去。</div>
+        <ul><li>第一条</li><li>第二条</li></ul>
+        <blockquote><p>引用一句。</p></blockquote>
+        <script>var a='<p>不该读</p>';</script></article>
+        <div id="abw"><button>🎧 听本章</button></div></body></html>
+        """
+        XCTAssertEqual(BookSpeechText.paragraphs(fromHTML: html), [
+            "第一章。热量为什么只往一边流。", "一杯咖啡", "咖啡会变凉， 但不会自己变热。",
+            "说白了，就是回不去。", "第一条", "第二条", "引用一句。",
+        ])
+        XCTAssertEqual(BookSpeechText.paragraphs(fromHTML: "<p>没有 article 也能读</p>"), ["没有 article 也能读"])
+        XCTAssertEqual(BookSpeechText.paragraphs(fromHTML: ""), [])
+    }
+
+    func testSpeechChunksAndLanguageAndPaths() {
+        let long = String(repeating: "字", count: 400)
+        XCTAssertEqual(BookSpeechText.chunks(["a", "b", long, long, "c"]), ["a\nb\n" + long, long + "\nc"])
+        XCTAssertEqual(BookSpeechText.voiceLanguage(for: "咖啡会变凉，但不会自己变热，这件事背后是热力学第二定律。"), "zh-CN")
+        XCTAssertEqual(BookSpeechText.voiceLanguage(for: "Coffee cools down, but it never warms up by itself. That is the second law."), "en-US")
+        let p = BookSpeechStore.paths(forAudioFile: URL(fileURLWithPath: "/x/OfflineBooks/entropy/audio/03.mp3"))
+        XCTAssertEqual(p.speech.path, "/x/OfflineBooks/entropy/tts/03.m4a")
+        XCTAssertEqual(p.page.path, "/x/OfflineBooks/entropy/03.html")
+        // 章节网页 → 有声书文件；目录、导读没有
+        let book = URL(fileURLWithPath: "/x/OfflineBooks/entropy")
+        XCTAssertEqual(BookSpeechStore.audioFile(forChapterPage: book.appending(path: "03.html"))?.path, "/x/OfflineBooks/entropy/audio/03.mp3")
+        XCTAssertNil(BookSpeechStore.audioFile(forChapterPage: book.appending(path: "index.html")))
+        XCTAssertNil(BookSpeechStore.audioFile(forChapterPage: book.appending(path: "intro.html")))
+        XCTAssertNil(BookSpeechStore.audioFile(forChapterPage: book.appending(path: "cover.jpg")))
+        // 下一章：章号 +1，位数不变
+        let a = book.appending(path: "audio/09.mp3")
+        XCTAssertEqual(BookSpeechStore.nextAudioFile(after: a)?.lastPathComponent, "10.mp3")
+        XCTAssertEqual(BookSpeechStore.nextAudioFile(after: book.appending(path: "audio/03.mp3"))?.lastPathComponent, "04.mp3")
+        XCTAssertNil(BookSpeechStore.nextAudioFile(after: book.appending(path: "audio/epilogue.mp3")))
+    }
+
     func testMimeTypes() {
         XCTAssertEqual(BookOfflineLayout.mimeType(forPath: "a/01.html"), "text/html; charset=utf-8")
         XCTAssertEqual(BookOfflineLayout.mimeType(forPath: "a/audio/01.mp3"), "audio/mpeg")

@@ -25,6 +25,9 @@ import WebKit
 // 本地没有音频的章节，联网时照样能听：本地协议对缺的音频做联网回退（见 BookOfflineSchemeHandler），
 // 听完的章节顺手存到本地；以后别人把哪一章听出了成品，启动时也会自动补下。
 //
+// 断网时用 iPhone 自带的声音顶上（2026-12-07，用户定）：本地有正文、没有这一章的音频、联网又取不到
+// → 把这一章合成为一个音频文件当有声书交给页面（BookSpeech.swift）。页面和播放器不用改。
+//
 // 断点续传（2026-11-27）：下载先落在 <slug>.downloading/，里面的 job.json 记着「这本没下完」。
 // App 被切到后台杀掉后，下次启动 / 回到前台自动接着下：已经完整的文件跳过；大文件按块下、每块
 // 落盘到 <文件>.part，断在哪块就从哪块用 Range 续，不从头来。全部就绪才整体换成 <slug>/。
@@ -145,6 +148,17 @@ enum BookOfflineLayout {
     static func isAudioPath(_ path: String) -> Bool {
         let comps = path.split(separator: "/", omittingEmptySubsequences: true)
         return comps.count == 4 && comps[0] == "books" && comps[1] == "audiobook"
+    }
+
+    /// 联网取音频失败，是不是因为没网（是 → 用本机声音顶上；不是，比如服务端 5xx → 如实报错）。
+    static func isOffline(_ error: Error) -> Bool {
+        guard let e = error as? URLError else { return false }
+        switch e.code {
+        case .notConnectedToInternet, .networkConnectionLost, .cannotFindHost, .cannotConnectToHost,
+             .dnsLookupFailed, .timedOut, .internationalRoamingOff, .dataNotAllowed, .secureConnectionFailed:
+            return true
+        default: return false
+        }
     }
 
     /// `Range: bytes=a-b / a- / -n` → 要回的字节区间；其余（含越界、多段）返回 nil = 回整个文件。
@@ -713,26 +727,42 @@ final class BookOfflineSchemeHandler: NSObject, WKURLSchemeHandler {
         return URLSession(configuration: c)
     }()
 
+    /// 正在用本机声音读的章节（地址 → 到什么时候为止）。开了头就一直用它，免得网络时有时无时
+    /// 同一次播放的分段请求一半拿到本机朗读、一半拿到线上音频。
+    private var speaking: [String: Date] = [:]
+    #if DEBUG
+    var testForceOffline = false     // 测试用：让联网取音频按「没网」失败
+    #endif
+
     func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
         guard let url = task.request.url else { return }
-        let headers = ["Access-Control-Allow-Origin": "*", "Cache-Control": "no-store"]
-        func respond(_ status: Int, _ extra: [String: String] = [:], _ body: Data = Data()) {
-            let h = headers.merging(extra) { $1 }
-            guard let resp = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: h) else { return }
-            task.didReceive(resp)
-            if !body.isEmpty { task.didReceive(body) }
-            task.didFinish()
-        }
-        guard case .file(let rel) = BookOfflineLayout.target(forPath: url.path) else { return respond(404) }
+        guard case .file(let rel) = BookOfflineLayout.target(forPath: url.path) else { return Self.respond(task, 404) }
         let file = BookOfflineStore.root.appending(path: rel)
-        guard let size = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? Int else {
+        guard FileManager.default.fileExists(atPath: file.path) else {
             // 本地没有。有声书（下载时服务端还没有成品的章节）→ 联网回退：原样转给线上的同一个地址，
-            // 页面里的播放器就和在线阅读时完全一样（有成品直接播，没有就现场合成）；没网则失败。
-            // 其余文件如实回 404。
-            if BookOfflineLayout.isAudioPath(url.path) { return proxyAudio(task, url: url, saveTo: file) }
-            return respond(404)
+            // 页面里的播放器就和在线阅读时完全一样（有成品直接播，没有就现场合成）；
+            // 没网 → 用 iPhone 自带的声音读这一章（见 BookSpeech.swift）。其余文件如实回 404。
+            guard BookOfflineLayout.isAudioPath(url.path) else { return Self.respond(task, 404) }
+            if let until = speaking[url.path], until > Date() { return speakInstead(task, url: url, audioFile: file, error: URLError(.notConnectedToInternet)) }
+            return proxyAudio(task, url: url, saveTo: file)
         }
-        var meta = ["Content-Type": BookOfflineLayout.mimeType(forPath: rel), "Accept-Ranges": "bytes"]
+        Self.serve(task, file: file, mime: BookOfflineLayout.mimeType(forPath: rel))
+    }
+
+    private static func respond(_ task: any WKURLSchemeTask, _ status: Int, _ extra: [String: String] = [:], _ body: Data = Data()) {
+        guard let url = task.request.url else { return }
+        let h = ["Access-Control-Allow-Origin": "*", "Cache-Control": "no-store"].merging(extra) { $1 }
+        guard let resp = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: h) else { return }
+        task.didReceive(resp)
+        if !body.isEmpty { task.didReceive(body) }
+        task.didFinish()
+    }
+
+    /// 用一个本地文件应答（HEAD / 整个 / Range 分段）。
+    private static func serve(_ task: any WKURLSchemeTask, file: URL, mime: String) {
+        func respond(_ status: Int, _ extra: [String: String] = [:], _ body: Data = Data()) { Self.respond(task, status, extra, body) }
+        guard let size = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? Int else { return respond(404) }
+        var meta = ["Content-Type": mime, "Accept-Ranges": "bytes"]
         if task.request.httpMethod == "HEAD" {
             meta["Content-Length"] = String(size)
             return respond(200, meta)
@@ -769,7 +799,11 @@ final class BookOfflineSchemeHandler: NSObject, WKURLSchemeHandler {
             guard let self else { return }
             @MainActor func alive() -> Bool { self.proxied[id] != nil }
             @MainActor func finish() { self.proxied[id] = nil }
+            var started = false
             do {
+                #if DEBUG
+                if self.testForceOffline { throw URLError(.notConnectedToInternet) }
+                #endif
                 let (bytes, resp) = try await Self.net.bytes(for: req)
                 guard alive(), let http = resp as? HTTPURLResponse else { return finish() }
                 var h = ["Access-Control-Allow-Origin": "*", "Cache-Control": "no-store"]
@@ -777,6 +811,7 @@ final class BookOfflineSchemeHandler: NSObject, WKURLSchemeHandler {
                     if let v = http.value(forHTTPHeaderField: name) { h[name] = v }
                 }
                 guard let out = HTTPURLResponse(url: url, statusCode: http.statusCode, httpVersion: "HTTP/1.1", headerFields: h) else { return finish() }
+                started = true
                 task.didReceive(out)
                 var whole = Data(), chunk = Data()
                 chunk.reserveCapacity(65_536)
@@ -796,9 +831,28 @@ final class BookOfflineSchemeHandler: NSObject, WKURLSchemeHandler {
                     BookOfflineStore.shared.noteAudioSaved(slug: slug)
                 }
             } catch {
-                if alive() { task.didFailWithError(error) }
+                guard alive() else { return }
                 finish()
+                // 一个字节都还没交给页面、且是因为没网 → 用本机声音顶上；否则如实报错。
+                if !started, BookOfflineLayout.isOffline(error) { self.speakInstead(task, url: url, audioFile: dest, error: error) }
+                else { task.didFailWithError(error) }
             }
+        }
+    }
+
+    /// 没网、这一章又没有音频：用 iPhone 自带的声音读。合成好的文件当成这一章的有声书应答
+    /// （第一次要等合成，播放器停在「准备中…」；同一章只合成一次）。合成不出来就把原来的错误报回去。
+    private func speakInstead(_ task: any WKURLSchemeTask, url: URL, audioFile: URL, error: Error) {
+        let id = ObjectIdentifier(task as AnyObject)
+        proxied[id] = Task { @MainActor [weak self] in
+            let speech = await BookSpeechStore.shared.speech(forAudioFile: audioFile)
+            guard let self, self.proxied[id] != nil else { return }
+            self.proxied[id] = nil
+            guard let speech else { return task.didFailWithError(error) }
+            self.speaking[url.path] = Date().addingTimeInterval(3600)
+            Self.serve(task, file: speech, mime: "audio/mp4")
+            // 听着这一章的时候把下一章准备好，连播不用再等
+            if let next = BookSpeechStore.nextAudioFile(after: audioFile) { BookSpeechStore.shared.prepare(audioFile: next) }
         }
     }
 }

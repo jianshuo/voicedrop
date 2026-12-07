@@ -1067,7 +1067,14 @@ private struct BookWebView: UIViewRepresentable {
                 onExitToShelf()
                 return .cancel
             case .file(let rel):
-                if FileManager.default.fileExists(atPath: BookOfflineStore.root.appending(path: rel).path) { return .allow }
+                let file = BookOfflineStore.root.appending(path: rel)
+                if FileManager.default.fileExists(atPath: file.path) {
+                    // 断网时翻到一章：这章没有有声书就先在后台用本机声音合成着，点「听本章」时少等
+                    if BookNetwork.shared.isOffline, let audio = BookSpeechStore.audioFile(forChapterPage: file) {
+                        BookSpeechStore.shared.prepare(audioFile: audio)
+                    }
+                    return .allow
+                }
                 onUnavailableOffline()
                 return .cancel
             case .invalid:
