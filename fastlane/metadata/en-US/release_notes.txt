@@ -1,6 +1,5 @@
 What's new:
-• Download books for offline use: the full text, the audiobook and the animated version are saved to your phone, so you can read and listen without a connection. Interrupted downloads resume automatically
-• Adjustable reading size in five steps, for books and community posts (⋯ → Text Size)
-• Bookshelf: books with an animated version show a play mark, plus a new "Videos" filter. A newly ordered book appears on the shelf right away, marked "Queued"
-• Book writing: set an author name, or keep the book off the shelf at first. Book links now open in the in-app reader
+• Much faster downloads: the full text of a book is saved to your phone in seconds. Audiobook chapters that are already generated are downloaded with it; the rest still play when you're online and stay on your phone after you listen once
+• Listen without a connection: in downloaded books, chapters without audio are read aloud with your iPhone's built-in voice
+• Animated version: sign in and open a book's animated page to start making it
 • Various polish and bug fixes

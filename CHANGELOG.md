@@ -2,6 +2,13 @@
 
 从 STATE.md 拆出的逐日改动流水（2026-07-26 拆分；此前流水混在 STATE.md 前 960 行，把架构章节挤到了第 969 行之后）。稳定的架构 / 契约 / R2 layout 见 [STATE.md](STATE.md)。新流水往本文件顶部（本段之下）插。
 
+## 1.16 提审 App Store（2026-12-08）
+
+- 1.15（build 376）已于 12 月初过审上架；之后的包自动进了 1.16 版本列车。
+- `project.yml` `MARKETING_VERSION` 1.15 → 1.16，双语 release notes 重写（下载只下正文 / 断网本机朗读 / 动画版登录后制作）。
+- 提审方式照旧：push main 出包 → `gh workflow run build.yml -f destination=appstore`，过审自动发布。
+- 1.16 的三项新功能真机都没验证过（模拟器 + 单测）。
+
 ## 断网时用 iPhone 自带的声音顶上（2026-12-07）
 
 - 用户定：**本地有下载的正文、没有下载的音频、又断网时，用 iPhone 自带的朗读顶上**。
