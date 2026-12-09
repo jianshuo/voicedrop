@@ -99,19 +99,41 @@ final class Uploader {
     /// A finalized AAC/MP4 take has a `moov` atom and real payload. A file read
     /// mid-recording (or a 0-byte stub) lacks it and is unplayable — never PUT it.
     static func isUploadable(_ url: URL) -> Bool {
-        guard
-            let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size]) as? Int,
-            size > 1024,
-            let data = try? Data(contentsOf: url, options: .mappedIfSafe)
-        else { return false }
-        // moov atom 在 AVFoundation finalize 的 m4a 里只在文件头或尾——首尾各扫
-        // 512KB 即可，别为存在性检查全文件扫描（每次 pendingFiles/refresh 都要跑，
-        // 长录音是可观的本地 CPU）。
-        let probe = 512 * 1024
-        let moov = Data("moov".utf8)
-        if data.count <= probe * 2 { return data.range(of: moov) != nil }
-        return data.range(of: moov, in: 0..<probe) != nil
-            || data.range(of: moov, in: (data.count - probe)..<data.count) != nil
+        guard let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size]) as? Int,
+              size > 1024 else { return false }
+        return hasMoovAtom(url)
+    }
+
+    /// 文件顶层有没有 `moov`（索引区）。**按 MP4 的盒子结构一个一个跳着读**，只读每个盒子的 8–16 字节头。
+    ///
+    /// 2026-12-09 事故：此前是「在文件头、尾各 512KB 里搜 moov 四个字节」。moov 里有一张每帧 4 字节的
+    /// 大小表，录音越长它越大——普通音质约 2 小时、高音质约 1.5 小时起，moov 自己就超过 512KB，
+    /// 它的开头落在扫描窗口之外，文件被判成「损坏」，上传队列悄悄跳过：不上传、不报错、什么都不发生
+    /// （真机 2:06:14 的录音就是这样）。录音文件一直留在手机里，修好后下次打开 App 会自动补传。
+    static func hasMoovAtom(_ url: URL) -> Bool {
+        guard let fh = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? fh.close() }
+        guard let end = try? fh.seekToEnd() else { return false }
+        var offset: UInt64 = 0
+        while offset + 8 <= end {
+            guard (try? fh.seek(toOffset: offset)) != nil,
+                  let head = try? fh.read(upToCount: 16), head.count >= 8 else { return false }
+            if head[4..<8].elementsEqual("moov".utf8) { return true }
+            var size = UInt64(head[0]) << 24 | UInt64(head[1]) << 16 | UInt64(head[2]) << 8 | UInt64(head[3])
+            if size == 1 {                                   // 64 位长度写在类型后面
+                guard head.count >= 16 else { return false }
+                size = head[8..<16].reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
+                guard size >= 16 else { return false }
+            } else if size == 0 {                            // 「一直到文件结尾」——后面不会再有盒子
+                return false
+            } else if size < 8 {                             // 不是合法的盒子：文件是坏的 / 还在写
+                return false
+            }
+            let (next, overflow) = offset.addingReportingOverflow(size)
+            if overflow { return false }
+            offset = next
+        }
+        return false
     }
 
     /// name (VoiceDrop-*.m4a) → its pending tags, read from the local sidecars.
