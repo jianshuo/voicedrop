@@ -1,5 +1,3 @@
 What's new:
-• Much faster downloads: the full text of a book is saved to your phone in seconds. Audiobook chapters that are already generated are downloaded with it; the rest still play when you're online and stay on your phone after you listen once
-• Listen without a connection: in downloaded books, chapters without audio are read aloud with your iPhone's built-in voice
-• Animated version: sign in and open a book's animated page to start making it
+• Fixed: recordings of about two hours or longer were not uploaded after you finished. Open the app after updating and any long recordings that were left behind will upload automatically
 • Various polish and bug fixes

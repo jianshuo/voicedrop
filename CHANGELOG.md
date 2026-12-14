@@ -2,6 +2,12 @@
 
 从 STATE.md 拆出的逐日改动流水（2026-07-26 拆分；此前流水混在 STATE.md 前 960 行，把架构章节挤到了第 969 行之后）。稳定的架构 / 契约 / R2 layout 见 [STATE.md](STATE.md)。新流水往本文件顶部（本段之下）插。
 
+## 1.17 提审 App Store（2026-12-14）
+
+- 1.16（build 382）已上架，带着「约 2 小时以上的录音不上传」的 bug；12-14 当天新增用户 138 人（平时 1–6 人），都在用这一版，所以把修复版尽快提审。
+- `project.yml` `MARKETING_VERSION` 1.16 → 1.17，双语 release notes 只写这一条修复。
+- 提审方式照旧：push main 出包 → `gh workflow run build.yml -f destination=appstore`，过审自动发布。
+
 ## 修复：两小时左右以上的录音不上传、也不报错（2026-12-09）
 
 - 真机：录了 2:06:14，没有上传，什么都没发生。
