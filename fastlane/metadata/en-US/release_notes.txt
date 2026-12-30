@@ -1,3 +1,3 @@
 What's new:
-• Fixed: recordings of about two hours or longer were not uploaded after you finished. Open the app after updating and any long recordings that were left behind will upload automatically
+• Fixed: "Download PDF" on a book now downloads the PDF file and opens the share sheet, so you can save it to Files or send it to someone. Previously only the title and a link were shared
 • Various polish and bug fixes

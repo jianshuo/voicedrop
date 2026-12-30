@@ -687,6 +687,8 @@ struct BookReaderView: View {
     @State private var reloadStamp = 0   // 修改 sheet 关掉后 +1，强制 WebView 重载看最新版
     @State private var pageURL: URL?     // WebView 当前页（章节跳转跟着变）
     @State private var pageTitle: String?
+    @State private var pdf = BookPDFLoader()      // 整本 PDF：下成文件再分享
+    @State private var pdfPages: Set<URL> = []    // 阅读器里直接显示成 PDF 的页面（书里链到的外部 PDF 等）
     @AppStorage(ReadingFont.key) private var readingScale = 1.0
     /// 本地书库（下载到本地）。@Observable——body 里读到的状态变了会自动重画。
     private var offline: BookOfflineStore { .shared }
@@ -723,7 +725,9 @@ struct BookReaderView: View {
             if let url = readerURL {
                 BookWebView(url: url, zoom: readingScale, pageURL: $pageURL, pageTitle: $pageTitle,
                             onExitToShelf: { dismiss() },
-                            onUnavailableOffline: { showToast(String(localized: "这部分没有下载到本地，联网后可以看")) })
+                            onUnavailableOffline: { showToast(String(localized: "这部分没有下载到本地，联网后可以看")) },
+                            onDownloadPDF: { sharePDF($0) },
+                            onShowingPDF: { pdfPages.insert($0) })
                     .id(reloadStamp)   // 修改 sheet 关掉后换实例重载，立刻看到新版
                     .ignoresSafeArea(edges: .bottom)
             }
@@ -736,9 +740,12 @@ struct BookReaderView: View {
         }
         .task { await loadOwnership() }
         .sheet(item: $sharePayload) { ShareSheet(items: $0.activityItems) }
+        .sheet(item: $pdf.file) { ShareSheet(items: [$0.url]) }
+        .onDisappear { pdf.cancel() }
         .sheet(isPresented: $showRevise, onDismiss: { reloadStamp += 1 }) { BookReviseSheet(book: book) }
         .overlay(alignment: .bottom) { toastView }
         .animation(.easeInOut(duration: 0.2), value: toast)
+        .animation(.easeInOut(duration: 0.2), value: pdf.isLoading)
     }
 
     /// 顶栏右上角的 ⋯（与文章页 moreMenu 同款）：白底灰点 + 描边，展开分享。
@@ -872,6 +879,18 @@ struct BookReaderView: View {
                 .overlay(Capsule().stroke(Theme.borderRead, lineWidth: 1))
                 .padding(.bottom, 32)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
+        } else if pdf.isLoading {
+            // 一直挂着直到下完：第一次要等服务端排版，约一分钟。
+            HStack(spacing: 10) {
+                ProgressView()
+                Text("正在准备 PDF，第一次约需一分钟")
+                    .font(.system(size: 15)).foregroundStyle(Theme.inkRead)
+            }
+            .padding(.horizontal, 18).padding(.vertical, 12)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(Capsule().stroke(Theme.borderRead, lineWidth: 1))
+            .padding(.bottom, 32)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
         }
     }
 
@@ -953,8 +972,18 @@ struct BookReaderView: View {
         showToast(wasPartial ? String(localized: "已取消下载") : String(localized: "已删除本地下载"))
     }
 
+    /// 下载 PDF 并分享文件本身。这本书自己的 PDF 用书名命名，别的 PDF 用服务端给的文件名。
+    private func sharePDF(_ url: URL) {
+        let title = BookPDF.slug(from: url) == book.slug ? book.title : ""
+        if pdf.start(url, title: title, onFailure: { showToast($0) }) {
+            Analytics.capture("下载书 PDF", ["书": book.slug])
+        }
+    }
+
     /// 同社区的 SharePayload 通路。
     private func shareBook() async {
+        // 阅读器正停在一个 PDF 上：分享 PDF 文件，不是书的链接。
+        if let u = pageURL, pdfPages.contains(u) { sharePDF(u); return }
         guard let target = currentShare else { return }
         let text = "\(target.title)\n\(target.url.absoluteString)"
         var image: UIImage?
@@ -979,9 +1008,14 @@ private struct BookWebView: UIViewRepresentable {
     var onExitToShelf: () -> Void = {}
     /// 本地副本里点到了没下载的东西（动画版、PDF 等只在线上有的）。
     var onUnavailableOffline: () -> Void = {}
+    /// 点了「下载 PDF 版」（线上页面、本地副本都一样）：不在网页里打开，交给外面下成文件。
+    var onDownloadPDF: (URL) -> Void = { _ in }
+    /// 网页里直接显示出了一个 PDF（参数与 pageURL 同口径）。
+    var onShowingPDF: (URL) -> Void = { _ in }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onExitToShelf: onExitToShelf, onUnavailableOffline: onUnavailableOffline)
+        Coordinator(onExitToShelf: onExitToShelf, onUnavailableOffline: onUnavailableOffline,
+                    onDownloadPDF: onDownloadPDF, onShowingPDF: onShowingPDF)
     }
 
     func makeUIView(context: Context) -> WKWebView {
@@ -1042,10 +1076,24 @@ private struct BookWebView: UIViewRepresentable {
         var titleObs: NSKeyValueObservation?
         let onExitToShelf: () -> Void
         let onUnavailableOffline: () -> Void
+        let onDownloadPDF: (URL) -> Void
+        let onShowingPDF: (URL) -> Void
 
-        init(onExitToShelf: @escaping () -> Void, onUnavailableOffline: @escaping () -> Void) {
+        init(onExitToShelf: @escaping () -> Void, onUnavailableOffline: @escaping () -> Void,
+             onDownloadPDF: @escaping (URL) -> Void, onShowingPDF: @escaping (URL) -> Void) {
             self.onExitToShelf = onExitToShelf
             self.onUnavailableOffline = onUnavailableOffline
+            self.onDownloadPDF = onDownloadPDF
+            self.onShowingPDF = onShowingPDF
+        }
+
+        /// 记下哪些页面是 PDF，分享时据此给文件。放行规则与系统默认一致。
+        func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async -> WKNavigationResponsePolicy {
+            if response.isForMainFrame, response.canShowMIMEType,
+               response.response.mimeType == "application/pdf", let url = response.response.url {
+                onShowingPDF(BookOfflineLayout.publicURL(forLocal: url, base: API.publicWebBase) ?? url)
+            }
+            return response.canShowMIMEType ? .allow : .cancel
         }
 
         /// 网页内容进程崩了（白屏）→ 重载一次。动画版的脚本很重，模拟器上见过 JavaScript 引擎
@@ -1058,8 +1106,13 @@ private struct BookWebView: UIViewRepresentable {
         }
 
         /// 只管本地副本（vdbook://）里的整页跳转：「书架」链接 → 退出阅读器；本地没有的页面
-        /// （动画版等）→ 不跳、提示一句。线上阅读和页面内的子资源请求一律放行。
+        /// （动画版等）→ 不跳、提示一句。整本书的 PDF 链接哪里点都拦下来另行下载；
+        /// 其余线上阅读和页面内的子资源请求一律放行。
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+            if let url = action.request.url, BookPDF.slug(from: url) != nil {
+                onDownloadPDF(url)
+                return .cancel
+            }
             guard let url = action.request.url, url.scheme == BookOfflineLayout.scheme,
                   action.targetFrame?.isMainFrame != false else { return .allow }
             switch BookOfflineLayout.target(forPath: url.path) {

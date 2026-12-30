@@ -4390,6 +4390,46 @@
           }
         }
       }
+    },
+    "没有网络，联网后可以下载 PDF": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You're offline. Connect to the internet to download the PDF."
+          }
+        }
+      }
+    },
+    "PDF 没下载成功，过会儿再试": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn't download the PDF. Please try again later."
+          }
+        }
+      }
+    },
+    "服务器返回的不是 PDF，过会儿再试": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The server didn't return a PDF. Please try again later."
+          }
+        }
+      }
+    },
+    "正在准备 PDF，第一次约需一分钟": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preparing the PDF. The first time can take about a minute."
+          }
+        }
+      }
     }
   },
   "version": "1.0"
