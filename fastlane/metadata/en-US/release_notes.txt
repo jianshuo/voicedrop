@@ -1,3 +1,4 @@
 What's new:
 • Fixed: "Download PDF" on a book now downloads the PDF file and opens the share sheet, so you can save it to Files or send it to someone. Previously only the title and a link were shared
+• Fixed: sharing from a book chapter (WeChat friends, Moments, or the share sheet) now shares that chapter. Previously, App Store accounts outside mainland China shared the whole book instead
 • Various polish and bug fixes

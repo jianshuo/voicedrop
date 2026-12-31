@@ -2,6 +2,15 @@
 
 从 STATE.md 拆出的逐日改动流水（2026-07-26 拆分；此前流水混在 STATE.md 前 960 行，把架构章节挤到了第 969 行之后）。稳定的架构 / 契约 / R2 layout 见 [STATE.md](STATE.md)。新流水往本文件顶部（本段之下）插。
 
+## 海外线路下书的章节页分享给的是整本书（1.18，2026-12-31）
+
+- 现象：App Store 非中国区账号（走 jianshuo.dev 线路）在书的章节页点分享（微信好友、朋友圈、⋯ 里的「分享」），发出去的是书根页链接。
+- 根因：`BookReaderView.currentShare` 用 `path.hasPrefix("/books/")` 判断是不是书页；voicedrop.cn 的路径是 `/books/<slug>/…`，jianshuo.dev 的是 `/voicedrop/books/<slug>/…`，后者永远不匹配，退回书根页。
+- 修：判断抽成纯函数 `BookShareTarget.chapterURL(page:slug:)`（BooksShelfView.swift）：voicedrop.cn(+www) 认 `/books/<slug>/`，jianshuo.dev(+www) 认 `/voicedrop/books/<slug>/`，与小程序 `trustedReaderRoots` 同口径；只认 https、只认这本书自己的页面（别的书 / 书架 / 外链都退回书根页，这比原来「任何 /books/ 页」更严），`index.html` 视同书根页。深链从另一条线路的域名打开也照认。
+- 下游：`WeChatShare.bookReaderPath` 的 `&page=` 原样带完整章节 URL，无前缀判断；小程序 `readerPageUrl` 两条线路的根都信任——不用改。离线副本：`BookWebView` 已把 `vdbook://offline/books/…` 换算成 `publicWebBase + path`（两条线路都是可公开打开的 https），原来同样卡在这个前缀判断上，一起修好。
+- 测试：`VoiceDropTests/BookShareTargetTests.swift`（两条线路的章节 / 书根 / 外链 / 别的书 / 离线换算 / 小程序 path）。模拟器 storefront=USA 实测：书根页分享 `https://jianshuo.dev/voicedrop/books/ai-education/`，第一章分享 `https://jianshuo.dev/voicedrop/books/ai-education/01.html` + 章节标题。
+- 模拟器切海外线路：往 App Group `group.com.wangjianshuo.VoiceDrop` 的偏好写 `api.route.storefront=USA`（`xcrun simctl spawn <dev> defaults write <group 容器>/Library/Preferences/group.com.wangjianshuo.VoiceDrop api.route.storefront USA`）；模拟器没登录商店账号，启动时不会覆盖。
+
 ## 书的「下载 PDF 版」给的是 PDF 文件（1.18，2026-12-31）
 
 - 用户录屏：书页底部点「下载 PDF 版」→ PDF 显示在阅读器里 → ⋯ → 分享 → 存储到「文件」，存下来是一个只有书名和链接的文本文件。

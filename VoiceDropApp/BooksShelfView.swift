@@ -46,6 +46,30 @@ struct ShelfBook: Decodable, Identifiable, Equatable, Hashable {
     var pageURL: URL? { URL(string: "\(API.publicWebBase)/books/\(slug)/") }
 }
 
+/// 阅读器当前页 → 能不能作为「这一章」分享出去。纯函数，单测见 BookShareTargetTests。
+///
+/// 两条线路的书页路径不一样：voicedrop.cn/books/<slug>/…、jianshuo.dev/voicedrop/books/<slug>/…。
+/// 2026-12-31 之前只认 path 以 "/books/" 开头，海外线路的章节页因此全部退回书根页
+/// （分享出去的是整本书）。这里两个主机各认各的前缀，与小程序 trustedReaderRoots 同口径；
+/// 深链从另一条线路的域名打开也照认。离线副本（vdbook://）的地址在 BookWebView 里已换算回线上地址。
+enum BookShareTarget {
+    private static let roots: [(hosts: Set<String>, prefix: String)] = [
+        ([API.cnHost, "www.\(API.cnHost)"], "/books/"),
+        ([API.cfHost, "www.\(API.cfHost)"], "/voicedrop/books/"),
+    ]
+
+    /// 是这本书自己的某一页（不是书根页）→ 返回它；书根页 / 外链 / 别的书 → nil（调用方退回书根页）。
+    static func chapterURL(page: URL?, slug: String) -> URL? {
+        guard let u = page, u.scheme == "https", let host = u.host?.lowercased(),
+              let root = roots.first(where: { $0.hosts.contains(host) }) else { return nil }
+        let bookPrefix = "\(root.prefix)\(slug)/"
+        guard u.path.hasPrefix(bookPrefix) else { return nil }
+        let rest = String(u.path.dropFirst(bookPrefix.count))
+        guard !rest.isEmpty, rest != "index.html" else { return nil }
+        return u
+    }
+}
+
 @MainActor
 @Observable
 final class BooksShelfStore {
@@ -812,15 +836,15 @@ struct BookReaderView: View {
         .accessibilityLabel("更多")
     }
 
-    /// 分享目标 = WebView 当前浏览的页面（章节跳转跟着变）。只认 /books/ 域内的
-    /// 页面（防外链），拿不到就退回书根页。章节页标题用网页 <title>，书根页
+    /// 分享目标 = WebView 当前浏览的页面（章节跳转跟着变）。只认这本书自己的
+    /// 页面（两条线路都认，见 BookShareTarget；防外链），拿不到就退回书根页。章节页标题用网页 <title>，书根页
     /// （或标题还没加载出来）用《书名》— 作者。
     private var currentShare: (url: URL, title: String, isChapter: Bool)? {
         guard let root = book.pageURL else { return nil }
         let byline = (book.author?.isEmpty == false) ? " — \(book.author!)" : ""
         // 深链壳子没书名时退回网页标题，别分享出「《》」。
         let bookTitle = book.title.isEmpty ? (pageTitle ?? "") : "《\(book.title)》\(byline)"
-        guard let u = pageURL, u.path.hasPrefix("/books/"), u.path != root.path else {
+        guard let u = BookShareTarget.chapterURL(page: pageURL, slug: book.slug) else {
             return (root, bookTitle, false)
         }
         let t = (pageTitle?.isEmpty == false) ? pageTitle! : bookTitle
